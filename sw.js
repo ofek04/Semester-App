@@ -1,4 +1,4 @@
-const CACHE_NAME = "semester-control-v6";
+const CACHE_NAME = "semester-control-v7-1";
 const SHELL_FILES = [
   "./",
   "./index.html",

@@ -359,7 +359,7 @@
       position: fixed; bottom: 0; left: 0; right: 0; z-index: 40;
       height: var(--nav-height); background: rgba(255, 255, 255, 0.96);
       backdrop-filter: blur(12px); border-top: 1px solid var(--border);
-      display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px 4px;
+      display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px 4px;
     }
     .mobile-nav button {
       border: none; background: transparent; display: flex;
@@ -434,6 +434,7 @@
       <nav class="desktop-nav" id="desktopNav">
         <button type="button" data-tab="dashboard" class="active">לוח בקרה</button>
         <button type="button" data-tab="tasks">מטלות</button>
+        <button type="button" data-tab="myday">☀️ היום שלי</button>
         <button type="button" data-tab="lessons">שיעורים</button>
         <button type="button" data-tab="exams">מבחנים</button>
         <button type="button" data-tab="schedule">מערכת</button>
@@ -451,6 +452,7 @@
   <nav class="mobile-nav" id="mobileNav">
     <button type="button" data-tab="dashboard" class="active"><span class="nav-ico">🏠</span><span>בית</span></button>
     <button type="button" data-tab="tasks"><span class="nav-ico">📝</span><span>מטלות</span></button>
+    <button type="button" data-tab="myday"><span class="nav-ico">☀️</span><span>היום</span></button>
     <button type="button" data-tab="lessons"><span class="nav-ico">📚</span><span>שיעורים</span></button>
     <button type="button" data-tab="exams"><span class="nav-ico">🎓</span><span>מבחנים</span></button>
     <button type="button" data-tab="schedule"><span class="nav-ico">🗓️</span><span>מערכת</span></button>

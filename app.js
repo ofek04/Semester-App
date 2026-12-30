@@ -127,6 +127,9 @@ function bindEvents() {
         closeModal("settingsModal");
         fetchData(true, "syncGoogleTasks");
         break;
+      case "toggle-myday":
+          toggleMyDay(el.dataset.source, el.dataset.id);
+          break;
       case "switch-tab":
         switchTab(el.dataset.target);
         break;
@@ -351,8 +354,8 @@ async function fetchData(manual = false, apiAction = "getData") {
     state.lastFetchTs = Date.now();
     saveCache(json);
     render();
-    if (json.tasksSync && json.tasksSync.ok === false) {
-      showToast("הנתונים נטענו, אך הסנכרון מול Google Tasks נכשל חלקית — נסי שוב בעוד רגע", "warning", 4500);
+    if ((json.tasksSync && json.tasksSync.ok === false) || (json.myDaySync && json.myDaySync.ok === false)) {
+      showToast("הנתונים נטענו, אך סנכרון Google Tasks או היום שלי נכשל חלקית — נסי שוב בעוד רגע", "warning", 4500);
     } else if (manual) {
       showToast(apiAction === "syncGoogleTasks" ? "סונכרן בהצלחה מול Google Tasks" : "הנתונים עודכנו בהצלחה");
     }
@@ -414,8 +417,8 @@ async function processMutationQueue() {
         saveCache(state.confirmedData);
         render();
 
-        if (res && res.tasksSync && res.tasksSync.ok === false) {
-          showToast("נשמר באפליקציה, אך הסנכרון ל-Google Tasks נכשל זמנית — נסי לסנכרן שוב מאוחר יותר", "warning", 4500);
+        if (res && ((res.tasksSync && res.tasksSync.ok === false) || (res.myDaySync && res.myDaySync.ok === false))) {
+          showToast("נשמר ב-Sheets, אך סנכרון Google Tasks או היום שלי נכשל זמנית — נסי לסנכרן שוב", "warning", 4500);
         } else if (job.successToast) {
           showToast(job.successToast);
         }
@@ -622,6 +625,7 @@ function render() {
   const app = document.getElementById("app");
   if (state.tab === "dashboard") app.innerHTML = renderDashboard();
   else if (state.tab === "tasks") app.innerHTML = renderTasksTab();
+  else if (state.tab === "myday") app.innerHTML = renderMyDayTab();
   else if (state.tab === "lessons") app.innerHTML = renderLessonsTab();
   else if (state.tab === "exams") app.innerHTML = renderExamsTab();
   else if (state.tab === "schedule") app.innerHTML = renderScheduleTab();
@@ -653,6 +657,26 @@ function renderSetupScreen(errMsg = "") {
   `;
 }
 
+function isMyDayTask(t) {
+  return (state.data?.myDay || {})[t.source + ":" + t.id] === todayISO();
+}
+function renderMyDayTab() {
+  const tasks = getAllTasks().filter(t => isMyDayTask(t) && !t.done && !t.hidden);
+  return `<div class="card"><h2>☀️ היום שלי</h2><p class="helper-text">משימות שסימנת להיום. עותק ללא תאריך יעד מופיע ברשימת ☀️ היום שלי ב-Google Tasks, כדי להציג בווידג'ט בלי להוסיף אירוע נוסף ליומן.</p></div>` +
+    (tasks.length ? `<div class="task-list">${tasks.map(renderTaskRow).join("")}</div>` : `<div class="card empty-state">לא בחרת משימות להיום. אפשר לסמן ☀️ ליד מטלה.</div>`);
+}
+function toggleMyDay(source, id) {
+  const task = getAllTasks().find(t => t.source === source && t.id === id);
+  if (!task) return;
+  const selected = !isMyDayTask(task);
+  if (selected && (task.done || task.hidden)) return;
+  const key = source + ":" + id;
+  enqueueMutation(d => {
+    if (!d.myDay) d.myDay = {};
+    if (selected) d.myDay[key] = todayISO();
+    else delete d.myDay[key];
+  }, {action:"setMyDay", source, id, selected}, selected ? "נוספה להיום שלי" : "הוסרה מהיום שלי");
+}
 function renderDashboard() {
   const s = state.data.settings || {};
   const daysLeft = Math.max(0, diffDays(todayISO(), s.semesterEnd));
@@ -660,6 +684,7 @@ function renderDashboard() {
   const openTasks = allTasks.filter(t => !t.done && !t.hidden);
   const lessonStats = getLessonStats();
   const nextClass = getNextClass();
+  const myDayTasks = allTasks.filter(t => isMyDayTask(t) && !t.done && !t.hidden);
   const weekDates = getWeekRangeISO(0);
   const today = todayISO();
 
@@ -711,6 +736,7 @@ function renderDashboard() {
     : `<div class="empty-state" style="padding:14px;">השלמת הכול עד שבוע ${getCurrentSemesterWeek()}! אלופה 🔥</div>`;
 
   return `
+    <div class="card"><div class="card-header"><h3 class="card-title">☀️ היום שלי (${myDayTasks.length})</h3><button class="btn btn-soft btn-sm" data-action="switch-tab" data-target="myday">לכל משימות היום</button></div>${myDayTasks.length ? `<div class="task-list">${myDayTasks.slice(0,3).map(renderTaskRow).join("")}</div>` : `<div class="helper-text">בחרי משימות להיום באמצעות כפתור ☀️ ליד מטלה.</div>`}</div>
     <div class="stats-grid">
       <div class="stat-card">
         <div class="stat-value c-primary">${lessonStats.totalDone}/${lessonStats.totalActive}</div>
@@ -792,6 +818,7 @@ function renderTaskRow(t) {
     ? `<button type="button" class="task-check disabled" disabled title="שחזרי כדי לסמן">–</button>`
     : `<button type="button" class="task-check ${t.done ? "checked" : ""}" data-action="toggle-task" data-source="${safeSource}" data-id="${safeId}">${t.done ? "✓" : ""}</button>`;
 
+  const myDayButton = !t.done && !t.hidden ? `<button type="button" class="task-action-btn" title="${isMyDayTask(t) ? "הסר מהיום שלי" : "הוסף להיום שלי"}" data-action="toggle-myday" data-source="${safeSource}" data-id="${safeId}">${isMyDayTask(t) ? "☀️" : "☆"}</button>` : "";
   return `
     <div class="task-item ${t.done ? "done" : ""} ${t.hidden ? "ignored" : ""}">
       ${checkBtn}
@@ -808,7 +835,7 @@ function renderTaskRow(t) {
         </div>
         ${t.notes ? `<div class="helper-text" style="margin-top:5px;">${escapeHtml(t.notes)}</div>` : ""}
       </div>
-      <div class="task-actions">${actionBtn}</div>
+      <div class="task-actions">${myDayButton}${actionBtn}</div>
     </div>
   `;
 }
