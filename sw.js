@@ -1,7 +1,8 @@
-const CACHE_NAME = "semester-control-v1";
+const CACHE_NAME = "semester-control-v6";
 const SHELL_FILES = [
   "./",
   "./index.html",
+  "./app.js",
   "./manifest.json",
   "./icon-192.png",
   "./icon-512.png"
@@ -28,11 +29,12 @@ self.addEventListener("fetch", event => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.search) return;
 
   event.respondWith(
     fetch(req)
       .then(res => {
-        if (res && res.status === 200) {
+        if (res && res.status === 200 && res.type === "basic") {
           const copy = res.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(req, copy)).catch(() => {});
         }
