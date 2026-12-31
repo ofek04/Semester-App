@@ -128,8 +128,8 @@ function bindEvents() {
         fetchData(true, "syncGoogleTasks");
         break;
       case "toggle-myday":
-          toggleMyDay(el.dataset.source, el.dataset.id);
-          break;
+        toggleMyDay(el.dataset.source, el.dataset.id);
+        break;
       case "switch-tab":
         switchTab(el.dataset.target);
         break;
@@ -335,12 +335,10 @@ async function fetchData(manual = false, apiAction = "getData") {
   try {
     const json = await callApi({ action: apiAction });
 
-    // הגנה 1: אם התנתקנו / מחכים לניתוק / החלפנו חיבור או נפתחה בקשת רענון חדשה יותר — מתעלמים לחלוטין
     if (reqSession !== state.sessionEpoch || reqId !== state.activeFetchSeq || state.disconnectPending) {
       return;
     }
 
-    // הגנה 2: אם בוצע שינוי משתמש בזמן שהרענון היה בדרך — לא דורסים את המצב במידע ישן!
     if (reqMutation !== state.mutationEpoch || state.pendingQueue.length > 0 || state.queueRunning) {
       state.needsResync = true;
       if (!state.queueRunning && state.pendingQueue.length === 0) {
@@ -355,7 +353,7 @@ async function fetchData(manual = false, apiAction = "getData") {
     saveCache(json);
     render();
     if ((json.tasksSync && json.tasksSync.ok === false) || (json.myDaySync && json.myDaySync.ok === false)) {
-      showToast("הנתונים נטענו, אך סנכרון Google Tasks או היום שלי נכשל חלקית — נסי שוב בעוד רגע", "warning", 4500);
+      showToast("הנתונים נטענו, אך סנכרון Google Tasks או היום שלי נכשל חלקית — נסו שוב בעוד רגע", "warning", 4500);
     } else if (manual) {
       showToast(apiAction === "syncGoogleTasks" ? "סונכרן בהצלחה מול Google Tasks" : "הנתונים עודכנו בהצלחה");
     }
@@ -364,7 +362,7 @@ async function fetchData(manual = false, apiAction = "getData") {
       return;
     }
     console.error(err);
-    showToast("שגיאה בטעינה: " + (err.message || "בדקי חיבור"), "error");
+    showToast("שגיאה בטעינה: " + (err.message || "בדקו חיבור"), "error");
     if (!state.data) renderSetupScreen(err.message);
   } finally {
     if (reqSession === state.sessionEpoch && reqId === state.activeFetchSeq) {
@@ -408,7 +406,6 @@ async function processMutationQueue() {
 
       try {
         const res = await callApi(job.payload);
-        // אם התנתקנו או החלפנו חיבור בזמן שהבקשה הייתה בדרך — זורקים את התשובה
         if (runSession !== state.sessionEpoch) return;
 
         job.applyTo(state.confirmedData);
@@ -418,7 +415,7 @@ async function processMutationQueue() {
         render();
 
         if (res && ((res.tasksSync && res.tasksSync.ok === false) || (res.myDaySync && res.myDaySync.ok === false))) {
-          showToast("נשמר ב-Sheets, אך סנכרון Google Tasks או היום שלי נכשל זמנית — נסי לסנכרן שוב", "warning", 4500);
+          showToast("נשמר ב-Sheets, אך סנכרון Google Tasks או היום שלי נכשל זמנית — נסו לסנכרן שוב", "warning", 4500);
         } else if (job.successToast) {
           showToast(job.successToast);
         }
@@ -526,6 +523,7 @@ function getAllTasks() {
 function getDueBadge(dueDate, done, hidden, source) {
   if (hidden) return { text: source === "manual" ? "הוסרה (ארכיון)" : "לא רלוונטית", cls: "badge-muted" };
   if (done) return { text: "הושלם", cls: "badge-success" };
+  if (!dueDate) return { text: "ללא תאריך יעד", cls: "badge-muted" };
   const diff = diffDays(todayISO(), dueDate);
   if (diff < 0) return { text: `באיחור (${Math.abs(diff)} ימים)`, cls: "badge-danger" };
   if (diff === 0) return { text: "היום", cls: "badge-danger" };
@@ -638,8 +636,8 @@ function renderSetupScreen(errMsg = "") {
     <div class="setup-hero">
       <div style="text-align:center; margin-bottom:20px;">
         <img src="./icon-192.png" alt="לוגו סמסטר בקונטרול" class="brand-logo" style="margin:0 auto 12px; width:64px; height:64px; border-radius:16px;" />
-        <h2 style="margin:0 0 6px; font-size:22px;">ברוכה הבאה לסמסטר בקונטרול</h2>
-        <p class="helper-text" style="font-size:13.5px;">חברי את כתובת ה-Apps Script שלך פעם אחת, והנתונים יסתנכרנו אוטומטית מהמודל, מהמערכת ומ-Google Tasks.</p>
+        <h2 style="margin:0 0 6px; font-size:22px;">ברוכים הבאים לסמסטר בקונטרול</h2>
+        <p class="helper-text" style="font-size:13.5px;">חברו את כתובת ה-Apps Script פעם אחת, והנתונים יסתנכרנו אוטומטית מהמודל, מהמערכת ומ-Google Tasks.</p>
       </div>
       ${errMsg ? `<div class="badge badge-danger" style="display:block; text-align:center; padding:8px; margin-bottom:14px; border-radius:10px; white-space:normal;">${escapeHtml(errMsg)}</div>` : ""}
       <form id="setupForm">
@@ -649,9 +647,9 @@ function renderSetupScreen(errMsg = "") {
         </div>
         <div class="field">
           <label for="setupSecret">מפתח סודי (SECRET_KEY)</label>
-          <input type="password" id="setupSecret" dir="ltr" required value="${escapeHtml(cfg.secret)}" placeholder="המפתח שהגדרת ב-Script Properties" />
+          <input type="password" id="setupSecret" dir="ltr" required value="${escapeHtml(cfg.secret)}" placeholder="המפתח שהוגדר ב-Script Properties" />
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%; padding:12px;">התחבר וטען נתונים</button>
+        <button type="submit" class="btn btn-primary" style="width:100%; padding:12px;">התחברות וטעינת נתונים</button>
       </form>
     </div>
   `;
@@ -660,11 +658,19 @@ function renderSetupScreen(errMsg = "") {
 function isMyDayTask(t) {
   return (state.data?.myDay || {})[t.source + ":" + t.id] === todayISO();
 }
+
+function wasMyDayYesterday(t) {
+  const savedDate = (state.data?.myDay || {})[t.source + ":" + t.id];
+  if (!savedDate) return false;
+  return diffDays(savedDate, todayISO()) === 1;
+}
+
 function renderMyDayTab() {
   const tasks = getAllTasks().filter(t => isMyDayTask(t) && !t.done && !t.hidden);
-  return `<div class="card"><h2>☀️ היום שלי</h2><p class="helper-text">משימות שסימנת להיום. עותק ללא תאריך יעד מופיע ברשימת ☀️ היום שלי ב-Google Tasks, כדי להציג בווידג'ט בלי להוסיף אירוע נוסף ליומן.</p></div>` +
-    (tasks.length ? `<div class="task-list">${tasks.map(renderTaskRow).join("")}</div>` : `<div class="card empty-state">לא בחרת משימות להיום. אפשר לסמן ☀️ ליד מטלה.</div>`);
+  return `<div class="card"><h2>☀️ היום שלי</h2><p class="helper-text">משימות שסומנו להיום. עותק ללא תאריך יעד מופיע ברשימת ☀️ היום שלי ב-Google Tasks, כדי להציג בווידג'ט בלי להוסיף אירוע נוסף ליומן.</p></div>` +
+    (tasks.length ? `<div class="task-list">${tasks.map(renderTaskRow).join("")}</div>` : `<div class="card empty-state">לא נבחרו משימות להיום. אפשר לסמן ☆ ליד כל מטלה.</div>`);
 }
+
 function toggleMyDay(source, id) {
   const task = getAllTasks().find(t => t.source === source && t.id === id);
   if (!task) return;
@@ -675,8 +681,9 @@ function toggleMyDay(source, id) {
     if (!d.myDay) d.myDay = {};
     if (selected) d.myDay[key] = todayISO();
     else delete d.myDay[key];
-  }, {action:"setMyDay", source, id, selected}, selected ? "נוספה להיום שלי" : "הוסרה מהיום שלי");
+  }, { action: "setMyDay", source, id, selected }, selected ? "נוספה להיום שלי" : "הוסרה מהיום שלי");
 }
+
 function renderDashboard() {
   const s = state.data.settings || {};
   const daysLeft = Math.max(0, diffDays(todayISO(), s.semesterEnd));
@@ -733,10 +740,10 @@ function renderDashboard() {
           <div class="gap-detail">${escapeHtml(g.summary)}</div>
         </div>
       `).join("")
-    : `<div class="empty-state" style="padding:14px;">השלמת הכול עד שבוע ${getCurrentSemesterWeek()}! אלופה 🔥</div>`;
+    : `<div class="empty-state" style="padding:14px;">הכול הושלם עד שבוע ${getCurrentSemesterWeek()}! 🔥</div>`;
 
   return `
-    <div class="card"><div class="card-header"><h3 class="card-title">☀️ היום שלי (${myDayTasks.length})</h3><button class="btn btn-soft btn-sm" data-action="switch-tab" data-target="myday">לכל משימות היום</button></div>${myDayTasks.length ? `<div class="task-list">${myDayTasks.slice(0,3).map(renderTaskRow).join("")}</div>` : `<div class="helper-text">בחרי משימות להיום באמצעות כפתור ☀️ ליד מטלה.</div>`}</div>
+    <div class="card"><div class="card-header"><h3 class="card-title">☀️ היום שלי (${myDayTasks.length})</h3><button type="button" class="btn btn-soft btn-sm" data-action="switch-tab" data-target="myday">לכל משימות היום</button></div>${myDayTasks.length ? `<div class="task-list">${myDayTasks.slice(0, 3).map(renderTaskRow).join("")}</div>` : `<div class="helper-text">אפשר לבחור משימות להיום באמצעות כפתור ☆ ליד כל מטלה.</div>`}</div>
     <div class="stats-grid">
       <div class="stat-card">
         <div class="stat-value c-primary">${lessonStats.totalDone}/${lessonStats.totalActive}</div>
@@ -782,7 +789,7 @@ function renderDashboard() {
 
         <div class="card">
           <div class="card-header">
-            <h3 class="card-title">מה עוד לא השלמתי</h3>
+            <h3 class="card-title">פערים בשיעורים</h3>
             <button type="button" class="btn btn-soft btn-sm" data-action="switch-tab" data-target="lessons">למעקב</button>
           </div>
           ${gapsHtml}
@@ -802,23 +809,34 @@ function renderTaskRow(t) {
   if (t.source === "manual") {
     if (t.hidden) {
       actionBtn = `
-        <button type="button" class="task-action-btn restore" title="שחזר מטלה" data-action="restore-manual" data-id="${safeId}">↩️</button>
+        <button type="button" class="task-action-btn restore" title="שחזור מטלה" data-action="restore-manual" data-id="${safeId}">↩️</button>
         <button type="button" class="task-action-btn" title="מחיקה לצמיתות" data-action="delete-manual-permanent" data-id="${safeId}">❌</button>
       `;
     } else {
-      actionBtn = `<button type="button" class="task-action-btn" title="העבר ללא רלוונטי (ניתן לשחזר)" data-action="archive-manual" data-id="${safeId}">🗑️</button>`;
+      actionBtn = `<button type="button" class="task-action-btn" title="העברה ללא רלוונטי (ניתן לשחזר)" data-action="archive-manual" data-id="${safeId}">🗑️</button>`;
     }
   } else if (t.hidden) {
-    actionBtn = `<button type="button" class="task-action-btn restore" title="שחזר מטלה" data-action="restore-moodle" data-id="${safeId}">↩️</button>`;
+    actionBtn = `<button type="button" class="task-action-btn restore" title="שחזור מטלה" data-action="restore-moodle" data-id="${safeId}">↩️</button>`;
   } else {
-    actionBtn = `<button type="button" class="task-action-btn" title="סמן כלא רלוונטית" data-action="ignore-moodle" data-id="${safeId}">🚫</button>`;
+    actionBtn = `<button type="button" class="task-action-btn" title="סימון כלא רלוונטית" data-action="ignore-moodle" data-id="${safeId}">🚫</button>`;
   }
 
   const checkBtn = t.hidden
-    ? `<button type="button" class="task-check disabled" disabled title="שחזרי כדי לסמן">–</button>`
+    ? `<button type="button" class="task-check disabled" disabled title="יש לשחזר כדי לסמן">–</button>`
     : `<button type="button" class="task-check ${t.done ? "checked" : ""}" data-action="toggle-task" data-source="${safeSource}" data-id="${safeId}">${t.done ? "✓" : ""}</button>`;
 
-  const myDayButton = !t.done && !t.hidden ? `<button type="button" class="task-action-btn" title="${isMyDayTask(t) ? "הסר מהיום שלי" : "הוסף להיום שלי"}" data-action="toggle-myday" data-source="${safeSource}" data-id="${safeId}">${isMyDayTask(t) ? "☀️" : "☆"}</button>` : "";
+  const myDayButton = !t.done && !t.hidden
+    ? `<button type="button" class="task-action-btn" title="${isMyDayTask(t) ? "הסרה מהיום שלי" : "הוספה להיום שלי"}" data-action="toggle-myday" data-source="${safeSource}" data-id="${safeId}">${isMyDayTask(t) ? "☀️" : "☆"}</button>`
+    : "";
+
+  const datePart = t.dueDate
+    ? `<span>• ${formatHebDate(t.dueDate)}${t.dueTime ? ` (${escapeHtml(t.dueTime)})` : ""}</span>`
+    : "";
+
+  const yesterdayBadge = (!t.done && !t.hidden && wasMyDayYesterday(t))
+    ? `<span class="badge badge-warning">☀️ הייתה בהיום שלי אתמול</span>`
+    : "";
+
   return `
     <div class="task-item ${t.done ? "done" : ""} ${t.hidden ? "ignored" : ""}">
       ${checkBtn}
@@ -829,8 +847,9 @@ function renderTaskRow(t) {
             <span class="course-dot" style="background:${c.color};"></span>
             ${escapeHtml(c.shortName || t.rawCourse || "כללי")}
           </span>
-          <span>• ${formatHebDate(t.dueDate)} (${escapeHtml(t.dueTime || "23:59")})</span>
+          ${datePart}
           <span class="badge ${badge.cls}">${escapeHtml(badge.text)}</span>
+          ${yesterdayBadge}
           <span class="badge badge-muted">${t.source === "moodle" ? "Moodle" : "ידני"}</span>
         </div>
         ${t.notes ? `<div class="helper-text" style="margin-top:5px;">${escapeHtml(t.notes)}</div>` : ""}
@@ -862,7 +881,7 @@ function renderTasksTab() {
     `)
   ].join("");
 
-  const calendarTasks = allTasks.filter(t => !t.hidden && (state.taskFilterCourse === "all" || t.courseId === state.taskFilterCourse));
+  const calendarTasks = allTasks.filter(t => !t.hidden && Boolean(t.dueDate) && (state.taskFilterCourse === "all" || t.courseId === state.taskFilterCourse));
   const bodyHtml = state.taskView === "list"
     ? (filtered.length
         ? `<div class="task-list">${filtered.map(renderTaskRow).join("")}</div>`
@@ -901,6 +920,7 @@ function renderTasksCalendar(tasks) {
 
   const byDate = {};
   tasks.forEach(t => {
+    if (!t.dueDate) return;
     if (!byDate[t.dueDate]) byDate[t.dueDate] = [];
     byDate[t.dueDate].push(t);
   });
@@ -1066,7 +1086,7 @@ function renderExamsTab() {
 function renderScheduleTab() {
   const weekDates = getWeekRangeISO(state.scheduleWeekOffset);
   const schedule = state.data.schedule || [];
-  const activeTasks = getAllTasks().filter(t => !t.hidden);
+  const activeTasks = getAllTasks().filter(t => !t.hidden && Boolean(t.dueDate));
   const today = todayISO();
 
   const daysHtml = [0, 1, 2, 3, 4, 5, 6].map(dIdx => {
@@ -1082,8 +1102,8 @@ function renderScheduleTab() {
           const c = getCourse(t.courseId);
           const safeId = escapeHtml(t.id);
           const quickBtn = t.source === "manual"
-            ? `<button type="button" class="task-action-btn" title="העבר ללא רלוונטי (ניתן לשחזר)" data-action="archive-manual" data-id="${safeId}">🗑️</button>`
-            : `<button type="button" class="task-action-btn" title="סמן כלא רלוונטית" data-action="ignore-moodle" data-id="${safeId}">🚫</button>`;
+            ? `<button type="button" class="task-action-btn" title="העברה ללא רלוונטי (ניתן לשחזר)" data-action="archive-manual" data-id="${safeId}">🗑️</button>`
+            : `<button type="button" class="task-action-btn" title="סימון כלא רלוונטית" data-action="ignore-moodle" data-id="${safeId}">🚫</button>`;
           return `
             <div class="schedule-task-mini ${t.done ? "done" : ""}">
               <button type="button" class="task-check ${t.done ? "checked" : ""}" style="width:19px; height:19px; margin-top:0;"
@@ -1092,7 +1112,7 @@ function renderScheduleTab() {
               </button>
               <span class="course-dot" style="background:${c.color};"></span>
               <span class="sched-task-title">${escapeHtml(t.title)}</span>
-              <span class="card-sub">${escapeHtml(c.shortName)} • ${escapeHtml(t.dueTime || "23:59")}</span>
+              <span class="card-sub">${escapeHtml(c.shortName)}${t.dueTime ? ` • ${escapeHtml(t.dueTime)}` : ""}</span>
               ${quickBtn}
             </div>
           `;
@@ -1169,6 +1189,7 @@ function toggleTask(source, id) {
       d => {
         const target = (d.moodleAssignments || []).find(t => t.id === id);
         if (target) { target.done = nextStatus === "done"; target.status = nextStatus; target.ignored = false; }
+        if (nextStatus !== "open" && d.myDay) delete d.myDay["moodle:" + id];
       },
       { action: "setMoodleStatus", eventKey: id, status: nextStatus, taskMeta: meta }
     );
@@ -1180,6 +1201,7 @@ function toggleTask(source, id) {
       d => {
         const target = (d.manualTasks || []).find(t => t.id === id);
         if (target) { target.done = nextStatus === "done"; target.status = nextStatus; target.archived = false; }
+        if (nextStatus !== "open" && d.myDay) delete d.myDay["manual:" + id];
       },
       { action: "setManualStatus", id, status: nextStatus }
     );
@@ -1198,6 +1220,7 @@ function setMoodleTaskStatus(id, nextStatus) {
         target.ignored = nextStatus === "ignored";
         target.done = nextStatus === "done";
       }
+      if (nextStatus !== "open" && d.myDay) delete d.myDay["moodle:" + id];
     },
     { action: "setMoodleStatus", eventKey: id, status: nextStatus, taskMeta: meta },
     nextStatus === "ignored" ? "סומנה כלא רלוונטית והוסרה מ-Google Tasks" : "המטלה שוחזרה"
@@ -1215,6 +1238,7 @@ function setManualTaskStatus(id, nextStatus) {
         target.archived = nextStatus === "archived";
         target.done = nextStatus === "done";
       }
+      if (nextStatus !== "open" && d.myDay) delete d.myDay["manual:" + id];
     },
     { action: "setManualStatus", id, status: nextStatus },
     nextStatus === "archived" ? "הועברה ל'לא רלוונטיות' (ניתן לשחזר)" : "המטלה שוחזרה"
@@ -1224,7 +1248,10 @@ function setManualTaskStatus(id, nextStatus) {
 function deleteManualPermanent(id) {
   if (!window.confirm("למחוק את המטלה לצמיתות? פעולה זו אינה ניתנת לשחזור.")) return;
   enqueueMutation(
-    d => { d.manualTasks = (d.manualTasks || []).filter(t => t.id !== id); },
+    d => {
+      d.manualTasks = (d.manualTasks || []).filter(t => t.id !== id);
+      if (d.myDay) delete d.myDay["manual:" + id];
+    },
     { action: "deleteManualTask", id },
     "המטלה נמחקה לצמיתות"
   );
@@ -1304,7 +1331,7 @@ async function handleSettingsSubmit(e) {
 
   if (changed && hasPendingSaves()) {
     const proceed = window.confirm(
-      "יש כרגע פעולות שמירה פעילות ברקע. בקשה שכבר נשלחה עשויה עדיין להתבצע בשרת הקודם.\n\nלחצי 'אישור' כדי להמתין לסיום השמירה ואז להחליף חיבור, או 'ביטול' כדי לחזור."
+      "יש כרגע פעולות שמירה פעילות ברקע. בקשה שכבר נשלחה עשויה עדיין להתבצע בשרת הקודם.\n\nלחצו 'אישור' כדי להמתין לסיום השמירה ואז להחליף חיבור, או 'ביטול' כדי לחזור."
     );
     if (!proceed) return;
     state.disconnectPending = true;
@@ -1341,7 +1368,7 @@ async function clearLocalData() {
   let finishedCleanly = true;
   if (hasPendingSaves()) {
     const proceed = window.confirm(
-      "יש כרגע פעולות שמירה פעילות ברקע. בקשה שכבר נשלחה עשויה עדיין להישמר בשרת גם אם תתנתקי עכשיו.\n\nלחצי 'אישור' כדי להמתין לסיום מסודר של השמירה ורק אז להתנתק, או 'ביטול' כדי לבטל את ההתנתקות."
+      "יש כרגע פעולות שמירה פעילות ברקע. בקשה שכבר נשלחה עשויה עדיין להישמר בשרת גם אם מתנתקים עכשיו.\n\nלחצו 'אישור' כדי להמתין לסיום מסודר של השמירה ורק אז לנתק, או 'ביטול' כדי לבטל את ההתנתקות."
     );
     if (!proceed) return;
     state.disconnectPending = true;
@@ -1377,25 +1404,27 @@ function openAddTaskModal() {
     select.appendChild(opt);
   });
   document.getElementById("newTaskTitle").value = "";
-  document.getElementById("newTaskDate").value = todayISO();
-  document.getElementById("newTaskTime").value = "23:59";
+  document.getElementById("newTaskDate").value = "";
+  document.getElementById("newTaskTime").value = "";
   document.getElementById("newTaskNotes").value = "";
   document.getElementById("taskModal").classList.add("open");
 }
 
 function handleManualTaskSubmit(e) {
   e.preventDefault();
+  const dueDate = document.getElementById("newTaskDate").value.trim();
+  const dueTime = dueDate ? (document.getElementById("newTaskTime").value.trim() || "23:59") : "";
   const task = {
     id: "m_" + Date.now(),
     courseId: document.getElementById("newTaskCourse").value,
     title: document.getElementById("newTaskTitle").value.trim(),
-    dueDate: document.getElementById("newTaskDate").value,
-    dueTime: document.getElementById("newTaskTime").value || "23:59",
+    dueDate: dueDate,
+    dueTime: dueTime,
     done: false,
     notes: document.getElementById("newTaskNotes").value.trim(),
     createdAt: new Date().toISOString(),
   };
-  if (!task.title || !task.dueDate) return;
+  if (!task.title) return;
   closeModal("taskModal");
   enqueueMutation(
     d => {

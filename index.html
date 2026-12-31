@@ -472,11 +472,11 @@
         </div>
         <div class="field">
           <label for="cfgSecret">מפתח סודי (SECRET_KEY)</label>
-          <input type="password" id="cfgSecret" dir="ltr" required autocomplete="current-password" placeholder="המפתח הארוך שהגדרת ב-Script Properties" />
+          <input type="password" id="cfgSecret" dir="ltr" required autocomplete="current-password" placeholder="המפתח הארוך שהוגדר ב-Script Properties" />
         </div>
         <div style="display:flex; gap:8px; margin-bottom:12px;">
-          <button type="submit" class="btn btn-primary" style="flex:1;">שמור והתחבר</button>
-          <button type="button" class="btn btn-soft" data-action="sync-gtasks">סנכרן Tasks</button>
+          <button type="submit" class="btn btn-primary" style="flex:1;">שמירה והתחברות</button>
+          <button type="button" class="btn btn-soft" data-action="sync-gtasks">סנכרון Tasks</button>
         </div>
       </form>
       <div class="helper-text" id="lastSyncText" style="margin-bottom:10px;"></div>
@@ -485,7 +485,7 @@
       </div>
       <div style="border-top:1px solid var(--border); padding-top:12px; display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <span class="helper-text" style="margin:0;">התנתקות תמחק את המפתח והמטמון מהמכשיר.</span>
-        <button type="button" class="btn btn-danger-soft btn-sm" data-action="clear-local">נתק מכשיר</button>
+        <button type="button" class="btn btn-danger-soft btn-sm" data-action="clear-local">ניתוק מכשיר</button>
       </div>
     </div>
   </div>
@@ -508,19 +508,19 @@
         </div>
         <div class="field-row">
           <div class="field">
-            <label for="newTaskDate">תאריך יעד</label>
-            <input type="date" id="newTaskDate" required />
+            <label for="newTaskDate">תאריך יעד (אופציונלי)</label>
+            <input type="date" id="newTaskDate" />
           </div>
           <div class="field">
-            <label for="newTaskTime">שעה</label>
-            <input type="time" id="newTaskTime" value="23:59" />
+            <label for="newTaskTime">שעה (אופציונלי)</label>
+            <input type="time" id="newTaskTime" />
           </div>
         </div>
         <div class="field">
           <label for="newTaskNotes">הערות (אופציונלי)</label>
           <textarea id="newTaskNotes" rows="2" maxlength="1000" placeholder="קישור, עמודים או פרטים נוספים..."></textarea>
         </div>
-        <button type="submit" class="btn btn-primary" style="width:100%;">שמור מטלה</button>
+        <button type="submit" class="btn btn-primary" style="width:100%;">שמירת מטלה</button>
       </form>
     </div>
   </div>
