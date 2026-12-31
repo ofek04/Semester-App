@@ -5,6 +5,7 @@ const STORAGE_CACHE = "semester_control_cache_v1";
 const APPS_SCRIPT_URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const AUTO_REFRESH_COOLDOWN_MS = 45000;
+const COURSE_COLOR_PALETTE = ["#6366f1", "#f59e0b", "#10b981", "#8b5cf6", "#ec4899", "#0ea5e9", "#ef4444", "#14b8a6", "#f97316", "#64748b"];
 
 const HEB_DAYS = ["ראשון", "שני", "שלישי", "רביעי", "חמישי", "שישי", "שבת"];
 const HEB_DAYS_SHORT = ["א'", "ב'", "ג'", "ד'", "ה'", "ו'", "ש'"];
@@ -31,6 +32,18 @@ let state = {
   calMonth: new Date().getMonth(),
   calYear: new Date().getFullYear(),
   scheduleWeekOffset: 0,
+  semesterEditor: {
+    tab: "general",
+    busy: false,
+    previewNotice: "",
+    settings: null,
+    courses: [],
+    newSemName: "",
+    newSemStart: "",
+    newSemEnd: "",
+    newSemWeeks: 13,
+    clearManualOnNew: true,
+  },
 };
 
 // ==========================
@@ -95,7 +108,9 @@ function bindEvents() {
 
   document.querySelectorAll(".modal-backdrop").forEach(bd => {
     bd.addEventListener("click", e => {
-      if (e.target === bd) bd.classList.remove("open");
+      if (e.target !== bd) return;
+      if (bd.id === "semesterModal" && state.semesterEditor.busy) return;
+      bd.classList.remove("open");
     });
   });
 
@@ -103,7 +118,7 @@ function bindEvents() {
     if (document.visibilityState !== "visible") return;
     const cfg = loadConfig();
     if (!cfg || !isValidServerUrl(cfg.url) || !cfg.secret) return;
-    if (state.loading || state.disconnectPending || state.queueRunning || state.pendingQueue.length > 0) return;
+    if (state.loading || state.disconnectPending || state.queueRunning || state.pendingQueue.length > 0 || state.semesterEditor.busy) return;
     if (Date.now() - state.lastFetchTs >= AUTO_REFRESH_COOLDOWN_MS) {
       fetchData(false);
     }
@@ -179,8 +194,82 @@ function bindEvents() {
       case "set-exam-moed":
         setExamMoed(el.dataset.course, el.dataset.moed);
         break;
+      case "open-semester-settings":
+        openSemesterSettings(el.dataset.semtab || "general");
+        break;
+      case "set-sem-tab":
+        if (!state.semesterEditor.busy) {
+          state.semesterEditor.tab = el.dataset.semtab || "general";
+          renderSemesterModal();
+        }
+        break;
+      case "preview-cal-import":
+        handlePreviewFromCalendar();
+        break;
+      case "trigger-ics-upload": {
+        const inp = document.getElementById("icsFileInput");
+        if (inp) { inp.value = ""; inp.click(); }
+        break;
+      }
+      case "discard-sem-preview":
+        loadSemesterEditorFromState();
+        renderSemesterModal();
+        showToast("התצוגה המקדימה בוטלה");
+        break;
+      case "add-sem-course":
+        addSemesterEditorCourse();
+        break;
+      case "remove-sem-course":
+        removeSemesterEditorCourse(Number(el.dataset.idx));
+        break;
+      case "save-semester-config":
+        handleSaveSemesterConfig();
+        break;
+      case "start-new-semester":
+        handleArchiveAndStartNew();
+        break;
+      case "restore-archive":
+        handleRestoreArchive(el.dataset.archiveId, el.dataset.archiveName || "");
+        break;
     }
   });
+
+  const icsInput = document.getElementById("icsFileInput");
+  if (icsInput) {
+    icsInput.addEventListener("change", handleIcsFileSelected);
+  }
+
+  const semModal = document.getElementById("semesterModal");
+  if (semModal) {
+    const syncEditorField = e => {
+      const target = e.target;
+      if (!target) return;
+      if (target.dataset.semField && state.semesterEditor.settings) {
+        const f = target.dataset.semField;
+        state.semesterEditor.settings[f] = f === "totalWeeks" ? Number(target.value) || "" : target.value;
+      } else if (target.dataset.newsemField) {
+        const f = target.dataset.newsemField;
+        if (target.type === "checkbox") state.semesterEditor[f] = target.checked;
+        else state.semesterEditor[f] = f === "newSemWeeks" ? (Number(target.value) || "") : target.value;
+      } else if (target.dataset.courseField !== undefined && target.dataset.courseIdx !== undefined) {
+        const idx = Number(target.dataset.courseIdx);
+        const c = state.semesterEditor.courses[idx];
+        if (!c) return;
+        const f = target.dataset.courseField;
+        if (target.type === "checkbox") {
+          c[f] = target.checked;
+          const card = target.closest(".course-edit-card");
+          if (card) card.classList.toggle("inactive", !c.active);
+        } else if (f === "lecturesCount" || f === "tutorialsCount" || f === "workshopsCount") {
+          c[f] = Math.max(0, Math.min(50, Number(target.value) || 0));
+        } else {
+          c[f] = target.value;
+        }
+      }
+    };
+    semModal.addEventListener("input", syncEditorField);
+    semModal.addEventListener("change", syncEditorField);
+  }
 
   document.addEventListener("submit", e => {
     if (e.target && e.target.id === "setupForm") {
@@ -216,6 +305,18 @@ function resetSessionState() {
   state.needsResync = false;
   state.loading = false;
   state.lastFetchTs = 0;
+  state.semesterEditor = {
+    tab: "general",
+    busy: false,
+    previewNotice: "",
+    settings: null,
+    courses: [],
+    newSemName: "",
+    newSemStart: "",
+    newSemEnd: "",
+    newSemWeeks: 13,
+    clearManualOnNew: true,
+  };
   const btn = document.getElementById("refreshBtn");
   if (btn) btn.classList.remove("spinning");
 }
@@ -302,6 +403,7 @@ async function callApi(payload) {
   if (!json || !json.ok) {
     const err = new Error(json && json.error === "Unauthorized" ? "מפתח סודי שגוי" : "הפעולה נדחתה בשרת");
     err.isServerRejection = true;
+    err.serverError = json && json.error ? String(json.error) : "";
     throw err;
   }
   return json;
@@ -860,6 +962,9 @@ function renderTaskRow(t) {
 }
 
 function renderTasksTab() {
+  if (state.taskFilterCourse !== "all" && !(state.data.courses || []).some(c => c.id === state.taskFilterCourse)) {
+    state.taskFilterCourse = "all";
+  }
   const allTasks = getAllTasks();
   const ignoredCount = allTasks.filter(t => t.hidden).length;
 
@@ -1014,24 +1119,47 @@ function renderLessonsTab() {
     `;
   }).join("");
 
+  if (!courses.length) {
+    return `
+      <div class="card empty-state">
+        <div style="margin-bottom:12px;">אין קורסים מוגדרים עדיין לסמסטר זה.</div>
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-semester-settings" data-semtab="general">🎓 הגדרת או ייבוא קורסים</button>
+      </div>
+    `;
+  }
+
   return `
     <div class="legend-bar">
       <span class="legend-item"><span class="legend-box" style="border:1.5px solid #cbd5e1; background:#f8fafc;"></span>לא הושלם</span>
       <span class="legend-item"><span class="legend-box" style="background:var(--success); color:#fff;">✓</span>הושלם</span>
       <span class="legend-item"><span class="legend-box" style="background:#e2e8f0; color:#64748b; text-decoration:line-through;">5</span>לא רלוונטי / חופש</span>
       <span class="legend-item" style="margin-right:auto;">מסגרת סגולה = שבוע נוכחי (${curWeek})</span>
+      <button type="button" class="btn btn-soft btn-sm" data-action="open-semester-settings" data-semtab="courses">⚙️ עריכת קורסים</button>
     </div>
     ${cardsHtml}
   `;
 }
 
 function renderExamsTab() {
+  const activeCourseIds = new Set((state.data.courses || []).map(c => c.id));
   const exams = (state.data.exams || [])
-    .map(ex => ({ ...ex, activeDate: ex.activeMoed === "B" ? ex.moedB : ex.moedA, course: getCourse(ex.courseId) }))
+    .filter(ex => activeCourseIds.has(ex.courseId))
+    .map(ex => {
+      const effectiveMoed = (ex.activeMoed === "B" && ex.moedB) || (!ex.moedA && ex.moedB) ? "B" : "A";
+      const activeDate = effectiveMoed === "B" ? ex.moedB : ex.moedA;
+      return { ...ex, activeMoed: effectiveMoed, activeDate, course: getCourse(ex.courseId) };
+    })
     .filter(ex => ex.activeDate)
     .sort((a, b) => a.activeDate.localeCompare(b.activeDate));
 
-  if (!exams.length) return `<div class="card empty-state">אין מבחנים מוגדרים בטאב Exams ב-Sheet.</div>`;
+  if (!exams.length) {
+    return `
+      <div class="card empty-state">
+        <div style="margin-bottom:12px;">אין מבחנים מוגדרים לסמסטר זה.</div>
+        <button type="button" class="btn btn-primary btn-sm" data-action="open-semester-settings" data-semtab="courses">🎓 הוספה או ייבוא מבחנים</button>
+      </div>
+    `;
+  }
 
   const today = todayISO();
   const html = exams.map((ex, idx) => {
@@ -1066,8 +1194,8 @@ function renderExamsTab() {
           </div>
         </div>
         <div class="segmented">
-          <button type="button" class="${ex.activeMoed === "A" ? "active" : ""}" data-action="set-exam-moed" data-course="${escapeHtml(ex.courseId)}" data-moed="A">מועד א'</button>
-          <button type="button" class="${ex.activeMoed === "B" ? "active" : ""}" data-action="set-exam-moed" data-course="${escapeHtml(ex.courseId)}" data-moed="B">מועד ב'</button>
+          <button type="button" class="${ex.activeMoed === "A" ? "active" : ""}" ${!ex.moedA ? 'disabled title="לא הוזן תאריך למועד א׳"' : ""} data-action="set-exam-moed" data-course="${escapeHtml(ex.courseId)}" data-moed="A">מועד א'</button>
+          <button type="button" class="${ex.activeMoed === "B" ? "active" : ""}" ${!ex.moedB ? 'disabled title="לא הוזן תאריך למועד ב׳"' : ""} data-action="set-exam-moed" data-course="${escapeHtml(ex.courseId)}" data-moed="B">מועד ב'</button>
         </div>
       </div>
       ${connector}
@@ -1075,9 +1203,12 @@ function renderExamsTab() {
   }).join("");
 
   return `
-    <div class="card" style="padding:14px 16px;">
-      <strong style="font-size:15px;">ציר מבחנים (${exams.length} קורסים)</strong>
-      <div class="helper-text" style="margin:2px 0 0;">לחיצה על מועד א׳/ב׳ מחשבת מחדש את ימי הלמידה בין המבחנים.</div>
+    <div class="card" style="padding:14px 16px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+      <div>
+        <strong style="font-size:15px;">ציר מבחנים (${exams.length} קורסים)</strong>
+        <div class="helper-text" style="margin:2px 0 0;">לחיצה על מועד א׳/ב׳ מחשבת מחדש את ימי הלמידה בין המבחנים.</div>
+      </div>
+      <button type="button" class="btn btn-soft btn-sm" data-action="open-semester-settings" data-semtab="courses">⚙️ עריכת מועדים</button>
     </div>
     <div class="timeline">${html}</div>
   `;
@@ -1273,6 +1404,7 @@ function cycleLesson(courseId, type, num) {
 function setExamMoed(courseId, moed) {
   const ex = (state.data.exams || []).find(e => e.courseId === courseId);
   if (!ex || ex.activeMoed === moed) return;
+  if ((moed === "A" && !ex.moedA) || (moed === "B" && !ex.moedB)) return;
   enqueueMutation(
     d => {
       const target = (d.exams || []).find(e => e.courseId === courseId);
@@ -1295,7 +1427,8 @@ function openSettings() {
   document.getElementById("settingsModal").classList.add("open");
 }
 
-function closeModal(id) {
+function closeModal(id, force = false) {
+  if (!force && id === "semesterModal" && state.semesterEditor.busy) return;
   const el = document.getElementById(id);
   if (el) el.classList.remove("open");
 }
@@ -1436,6 +1569,778 @@ function handleManualTaskSubmit(e) {
     { action: "addManualTask", ...task },
     "המטלה נוספה וסונכרנה ל-Google Tasks"
   );
+}
+
+// ==========================
+// Semester Settings, CheeseFork Import & Safe Archiving (v8.2)
+// ==========================
+function normalizeCourseNameClient(s) {
+  return String(s || "")
+    .replace(/['"״׳`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function suggestShortNameClient(fullName) {
+  const clean = String(fullName || "").trim();
+  if (clean.length <= 16) return clean;
+  const words = clean.split(/\s+/);
+  if (words.length >= 2) {
+    const two = words.slice(0, 2).join(" ");
+    if (two.length <= 18) return two;
+  }
+  return clean.slice(0, 16).trim();
+}
+
+function loadSemesterEditorFromState() {
+  const s = state.data?.settings || {};
+  const allCourses = state.data?.allCourses || state.data?.courses || [];
+  const exams = state.data?.exams || [];
+
+  state.semesterEditor.previewNotice = "";
+  state.semesterEditor.settings = {
+    semesterName: String(s.semesterName || ""),
+    semesterStart: String(s.semesterStart || ""),
+    semesterEnd: String(s.semesterEnd || ""),
+    totalWeeks: Number(s.totalWeeks) || 13,
+    moodleCalendarName: String(s.moodleCalendarName || "Moodle Assignments"),
+    scheduleCalendarName: String(s.scheduleCalendarName || "מערכת שעות"),
+  };
+
+  state.semesterEditor.courses = allCourses.map(c => {
+    const ex = exams.find(e => e.courseId === c.id) || {};
+    return {
+      id: String(c.id || ""),
+      name: String(c.name || ""),
+      shortName: String(c.shortName || c.name || ""),
+      color: sanitizeColor(c.color),
+      code: String(c.code || ""),
+      lecturesCount: Number(c.lecturesCount) || 0,
+      tutorialsCount: Number(c.tutorialsCount) || 0,
+      workshopsCount: Number(c.workshopsCount) || 0,
+      active: c.active !== false,
+      moedA: String(ex.moedA || ""),
+      moedB: String(ex.moedB || ""),
+      activeMoed: ex.activeMoed === "B" ? "B" : "A",
+      room: String(ex.room || ""),
+      notes: String(ex.notes || ""),
+    };
+  });
+}
+
+function openSemesterSettings(initialTab = "general") {
+  if (!state.data) {
+    showToast("יש להתחבר לשרת לפני עריכת הגדרות הסמסטר", "warning");
+    return;
+  }
+  closeModal("settingsModal");
+  state.semesterEditor.tab = initialTab;
+  state.semesterEditor.busy = false;
+  loadSemesterEditorFromState();
+  renderSemesterModal();
+  document.getElementById("semesterModal").classList.add("open");
+}
+
+function generateClientCourseId(usedSet, seedIdx) {
+  const stamp = Date.now().toString(36);
+  let n = (seedIdx || 0) + 1;
+  let id = "c_" + stamp + "_" + n;
+  while (usedSet.has(id)) {
+    n += 1;
+    id = "c_" + stamp + "_" + n;
+  }
+  usedSet.add(id);
+  return id;
+}
+
+function addSemesterEditorCourse() {
+  const ed = state.semesterEditor;
+  const used = new Set(ed.courses.map(c => c.id));
+  const newId = generateClientCourseId(used, ed.courses.length);
+  const totalWeeks = Number(ed.settings?.totalWeeks) || 13;
+  ed.courses.push({
+    id: newId,
+    name: "",
+    shortName: "",
+    color: COURSE_COLOR_PALETTE[ed.courses.length % COURSE_COLOR_PALETTE.length],
+    code: "",
+    lecturesCount: totalWeeks,
+    tutorialsCount: totalWeeks,
+    workshopsCount: 0,
+    active: true,
+    moedA: "",
+    moedB: "",
+    activeMoed: "A",
+    room: "",
+    notes: "",
+  });
+  renderSemesterModal();
+}
+
+function removeSemesterEditorCourse(idx) {
+  if (idx < 0 || idx >= state.semesterEditor.courses.length) return;
+  state.semesterEditor.courses.splice(idx, 1);
+  renderSemesterModal();
+}
+
+function parseCheeseForkIcs(text) {
+  const unfolded = String(text || "").replace(/\r\n[ \t]/g, "").replace(/\n[ \t]/g, "");
+  const lines = unfolded.split(/\r?\n/);
+
+  let semesterName = "";
+  const events = [];
+  let cur = null;
+
+  const unescapeIcs = val => String(val || "")
+    .replace(/\\n/gi, "\n")
+    .replace(/\\,/g, ",")
+    .replace(/\\;/g, ";")
+    .replace(/\\\\/g, "\\")
+    .trim();
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line === "BEGIN:VEVENT") {
+      cur = {};
+      continue;
+    }
+    if (line === "END:VEVENT") {
+      if (cur) events.push(cur);
+      cur = null;
+      continue;
+    }
+    const colon = line.indexOf(":");
+    if (colon === -1) continue;
+    const left = line.slice(0, colon);
+    const val = line.slice(colon + 1);
+    const key = left.split(";")[0].toUpperCase();
+    const params = left.slice(key.length).toUpperCase();
+
+    if (!cur) {
+      if ((key === "NAME" || key === "X-WR-CALNAME") && !semesterName) {
+        semesterName = unescapeIcs(val);
+      }
+      continue;
+    }
+
+    if (key === "SUMMARY") cur.summary = unescapeIcs(val);
+    else if (key === "DTSTART") {
+      cur.dtstart = val.trim();
+      cur.isAllDay = params.includes("VALUE=DATE") || /^\d{8}$/.test(val.trim());
+    } else if (key === "RRULE") {
+      cur.rrule = val.trim();
+    }
+  }
+
+  const parseIcsDate = raw => {
+    const m = String(raw || "").match(/^(\d{4})(\d{2})(\d{2})/);
+    return m ? `${m[1]}-${m[2]}-${m[3]}` : "";
+  };
+
+  const subtractOneDayIso = iso => {
+    const d = parseISO(iso);
+    if (!d) return iso;
+    d.setDate(d.getDate() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+
+  const existingCourses = state.data?.allCourses || state.data?.courses || [];
+  const existingExams = state.data?.exams || [];
+  const usedIds = new Set(existingCourses.map(c => c.id));
+  const byNorm = {};
+  const order = [];
+  let colorIdx = 0;
+
+  let minClassDate = "";
+  let maxClassDate = "";
+  let matchedClasses = 0;
+  let matchedExams = 0;
+
+  const ensureCourse = rawName => {
+    const clean = String(rawName || "").trim();
+    const norm = normalizeCourseNameClient(clean);
+    if (!norm) return null;
+    if (byNorm[norm]) return byNorm[norm];
+
+    const prev = existingCourses.find(c => normalizeCourseNameClient(c.name) === norm);
+    let id = prev ? prev.id : "";
+    if (!id) {
+      id = generateClientCourseId(usedIds, order.length);
+    }
+    const prevEx = prev ? existingExams.find(ex => ex.courseId === prev.id) : null;
+    const entry = {
+      id,
+      name: clean,
+      shortName: prev ? prev.shortName : suggestShortNameClient(clean),
+      color: prev ? sanitizeColor(prev.color) : COURSE_COLOR_PALETTE[colorIdx++ % COURSE_COLOR_PALETTE.length],
+      code: prev ? String(prev.code || "") : "",
+      hasLecture: false,
+      hasTutorial: false,
+      hasWorkshop: false,
+      active: true,
+      moedA: "",
+      moedB: "",
+      activeMoed: prevEx && prevEx.activeMoed === "B" ? "B" : "A",
+      room: prevEx ? String(prevEx.room || "") : "",
+      notes: prevEx ? String(prevEx.notes || "") : "",
+    };
+    byNorm[norm] = entry;
+    order.push(norm);
+    return entry;
+  };
+
+  for (const ev of events) {
+    const summary = ev.summary || "";
+    const startIso = parseIcsDate(ev.dtstart);
+    if (!summary || !startIso) continue;
+
+    const mA = summary.match(/^(?:מועד\s*א['"״׳]?|moed\s*a)\s*[-–:]\s*(.+)$/i);
+    const mB = summary.match(/^(?:מועד\s*ב['"״׳]?|moed\s*b)\s*[-–:]\s*(.+)$/i);
+    if (mA || mB) {
+      const entry = ensureCourse((mA || mB)[1]);
+      if (!entry) continue;
+      matchedExams += 1;
+      if (mA && !entry.moedA) entry.moedA = startIso;
+      if (mB && !entry.moedB) entry.moedB = startIso;
+      continue;
+    }
+
+    if (ev.isAllDay) continue;
+    const sepIdx = summary.indexOf(" - ");
+    if (sepIdx === -1) continue;
+    const typeLabel = summary.slice(0, sepIdx).trim();
+    const courseName = summary.slice(sepIdx + 3).trim();
+    const entry = ensureCourse(courseName);
+    if (!entry) continue;
+
+    matchedClasses += 1;
+    if (!minClassDate || startIso < minClassDate) minClassDate = startIso;
+
+    let endIso = startIso;
+    if (ev.rrule) {
+      const untilMatch = ev.rrule.match(/UNTIL=(\d{8}(?:T\d{6}Z?)?)/i);
+      if (untilMatch) {
+        const rawUntil = untilMatch[1];
+        const parsedUntil = parseIcsDate(rawUntil);
+        endIso = /T000000Z$/i.test(rawUntil) ? subtractOneDayIso(parsedUntil) : parsedUntil;
+      }
+    }
+    if (!maxClassDate || endIso > maxClassDate) maxClassDate = endIso;
+
+    if (/הרצאה|lecture/i.test(typeLabel)) entry.hasLecture = true;
+    else if (/תרגול|תרגיל|tutorial/i.test(typeLabel)) entry.hasTutorial = true;
+    else if (/סדנה|סדנא|מעבדה|workshop|lab/i.test(typeLabel)) entry.hasWorkshop = true;
+  }
+
+  const totalWeeks = (minClassDate && maxClassDate)
+    ? Math.min(Math.max(Math.round(diffDays(minClassDate, maxClassDate) / 7), 1), 20)
+    : (Number(state.semesterEditor.settings?.totalWeeks) || 13);
+
+  const courses = order.map(norm => {
+    const e = byNorm[norm];
+    return {
+      id: e.id,
+      name: e.name,
+      shortName: e.shortName,
+      color: e.color,
+      code: e.code,
+      lecturesCount: e.hasLecture ? totalWeeks : 0,
+      tutorialsCount: e.hasTutorial ? totalWeeks : 0,
+      workshopsCount: e.hasWorkshop ? totalWeeks : 0,
+      active: true,
+      moedA: e.moedA,
+      moedB: e.moedB,
+      activeMoed: e.activeMoed,
+      room: e.room,
+      notes: e.notes,
+    };
+  });
+
+  return {
+    semesterName,
+    semesterStart: minClassDate,
+    semesterEnd: maxClassDate,
+    totalWeeks,
+    courses,
+    matchedClasses,
+    matchedExams,
+  };
+}
+
+async function handleIcsFileSelected(e) {
+  const file = e.target && e.target.files && e.target.files[0];
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) {
+    showToast("קובץ ה-ICS גדול מדי (מעל 2MB)", "error");
+    return;
+  }
+  try {
+    const text = await file.text();
+    const parsed = parseCheeseForkIcs(text);
+    if (!parsed.courses.length) {
+      showToast("לא זוהו קורסים או מבחנים בקובץ ה-ICS שנבחר", "warning", 4000);
+      return;
+    }
+    const ed = state.semesterEditor;
+    if (parsed.semesterName) ed.settings.semesterName = parsed.semesterName;
+    if (parsed.semesterStart) ed.settings.semesterStart = parsed.semesterStart;
+    if (parsed.semesterEnd) ed.settings.semesterEnd = parsed.semesterEnd;
+    if (parsed.totalWeeks) ed.settings.totalWeeks = parsed.totalWeeks;
+    ed.courses = parsed.courses;
+    ed.previewNotice = `תצוגה מקדימה מקובץ ICS: נמצאו ${parsed.courses.length} קורסים ו-${parsed.matchedExams} מועדי מבחנים (כולל תאריכי סמסטר). ניתן לערוך שמות, צבעים וקודים — דבר לא נשמר ולא נפתחו רשימות ב-Google Tasks עד ללחיצה על "שמירת הגדרות סמסטר".`;
+    ed.tab = "courses";
+    renderSemesterModal();
+    showToast(`נטענו ${parsed.courses.length} קורסים לתצוגה מקדימה`);
+  } catch (err) {
+    console.error(err);
+    showToast("שגיאה בקריאת קובץ ה-ICS", "error");
+  }
+}
+
+async function handlePreviewFromCalendar() {
+  const ed = state.semesterEditor;
+  if (ed.busy || !ed.settings) return;
+  const start = String(ed.settings.semesterStart || "").trim();
+  const end = String(ed.settings.semesterEnd || "").trim();
+  if (!start || !end) {
+    showToast("יש להזין תאריך התחלה ותאריך סיום לסמסטר לפני משיכה מהיומן (כדי לסנן סמסטרים קודמים)", "warning", 4500);
+    return;
+  }
+
+  ed.busy = true;
+  renderSemesterModal();
+  try {
+    const res = await callApi({
+      action: "previewSemesterFromCalendar",
+      scheduleCalendarName: ed.settings.scheduleCalendarName,
+      semesterStart: start,
+      semesterEnd: end,
+      totalWeeks: Number(ed.settings.totalWeeks) || 13,
+    });
+    const prev = res.preview || { courses: [], matchedClasses: 0, matchedExams: 0 };
+    if (!prev.courses.length) {
+      showToast("לא נמצאו קורסים או מבחנים ביומן בטווח התאריכים שנבחר", "warning", 4500);
+      return;
+    }
+    ed.courses = prev.courses.map(c => ({
+      ...c,
+      color: sanitizeColor(c.color),
+      activeMoed: c.activeMoed === "B" ? "B" : "A",
+    }));
+    ed.previewNotice = `תצוגה מקדימה מיומן "${prev.calendarName}": נמצאו ${prev.courses.length} קורסים ו-${prev.matchedExams} מועדי מבחנים בטווח ${formatHebDate(start)}–${formatHebDate(end)}. ניתן לבדוק ולתקן כל פרט — דבר לא נשמר ולא נפתחו רשימות ב-Google Tasks עד לשמירה.`;
+    ed.tab = "courses";
+    showToast(`נטענו ${prev.courses.length} קורסים מהיומן לתצוגה מקדימה`);
+  } catch (err) {
+    console.error(err);
+    if (err.serverError === "Calendar not found") {
+      showToast("היומן לא נמצא ב-Google Calendar — בדקו את שם היומן", "error", 4500);
+    } else if (err.serverError === "Invalid semester range") {
+      showToast("טווח תאריכי הסמסטר אינו תקין (ודאו שתאריך הסיום אחרי ההתחלה)", "error", 4000);
+    } else {
+      showToast("שגיאה במשיכת הנתונים מהיומן: " + (err.message || "נסו שוב"), "error", 4000);
+    }
+  } finally {
+    ed.busy = false;
+    renderSemesterModal();
+  }
+}
+
+async function handleSaveSemesterConfig() {
+  const ed = state.semesterEditor;
+  if (ed.busy || state.disconnectPending || !ed.settings) return;
+
+  const s = ed.settings;
+  const totalWeeks = Number(s.totalWeeks);
+  if (!Number.isInteger(totalWeeks) || totalWeeks < 1 || totalWeeks > 30) {
+    showToast("מספר השבועות חייב להיות מספר שלם בין 1 ל-30", "error");
+    return;
+  }
+  if (s.semesterStart && s.semesterEnd && s.semesterStart > s.semesterEnd) {
+    showToast("תאריך סיום הסמסטר חייב להיות אחרי תאריך ההתחלה", "error");
+    return;
+  }
+
+  for (let i = 0; i < ed.courses.length; i++) {
+    if (!String(ed.courses[i].name || "").trim()) {
+      ed.tab = "courses";
+      renderSemesterModal();
+      showToast(`יש להזין שם מלא לקורס מספר ${i + 1} (או להסיר אותו)`, "error", 3500);
+      return;
+    }
+  }
+
+  if (hasPendingSaves()) {
+    showToast("ממתין לסיום שמירות פעילות ברקע...", "info");
+    const ok = await waitForQueueIdle(15000);
+    if (!ok) {
+      showToast("פעולת שמירה קודמת טרם הסתיימה — נסו שוב בעוד רגע", "warning", 4000);
+      return;
+    }
+  }
+
+  ed.busy = true;
+  renderSemesterModal();
+  try {
+    const coursesPayload = ed.courses.map(c => ({
+      id: c.id,
+      name: String(c.name || "").trim(),
+      shortName: String(c.shortName || "").trim() || suggestShortNameClient(c.name),
+      color: sanitizeColor(c.color),
+      code: String(c.code || "").trim(),
+      lecturesCount: Number(c.lecturesCount) || 0,
+      tutorialsCount: Number(c.tutorialsCount) || 0,
+      workshopsCount: Number(c.workshopsCount) || 0,
+      active: c.active !== false,
+    }));
+
+    const examsPayload = ed.courses
+      .filter(c => c.moedA || c.moedB)
+      .map(c => ({
+        courseId: c.id,
+        moedA: String(c.moedA || "").trim(),
+        moedB: String(c.moedB || "").trim(),
+        activeMoed: c.activeMoed === "B" ? "B" : "A",
+        room: String(c.room || "").trim(),
+        notes: String(c.notes || "").trim(),
+      }));
+
+    await callApi({
+      action: "saveSemesterConfig",
+      settings: {
+        semesterName: String(s.semesterName || "").trim() || "סמסטר",
+        semesterStart: String(s.semesterStart || "").trim(),
+        semesterEnd: String(s.semesterEnd || "").trim(),
+        totalWeeks: totalWeeks,
+        moodleCalendarName: String(s.moodleCalendarName || "").trim() || "Moodle Assignments",
+        scheduleCalendarName: String(s.scheduleCalendarName || "").trim() || "מערכת שעות",
+      },
+      courses: coursesPayload,
+      exams: examsPayload,
+    });
+
+    ed.previewNotice = "";
+    closeModal("semesterModal", true);
+    showToast("הגדרות הסמסטר נשמרו בהצלחה — מעדכן נתונים...");
+    await fetchData(false);
+  } catch (err) {
+    console.error(err);
+    showToast("שגיאה בשמירת הגדרות הסמסטר: " + (err.message || "נסו שוב"), "error", 4500);
+  } finally {
+    ed.busy = false;
+    if (document.getElementById("semesterModal").classList.contains("open")) {
+      renderSemesterModal();
+    }
+  }
+}
+
+async function handleArchiveAndStartNew() {
+  const ed = state.semesterEditor;
+  if (ed.busy || state.disconnectPending) return;
+
+  const nStart = String(ed.newSemStart || "").trim();
+  const nEnd = String(ed.newSemEnd || "").trim();
+  if (nStart && nEnd && nStart > nEnd) {
+    showToast("תאריך סיום הסמסטר החדש חייב להיות אחרי תאריך ההתחלה", "error", 3500);
+    return;
+  }
+
+  const confirmMsg =
+    "לארכב את הסמסטר הנוכחי ולהתחיל סמסטר חדש?\n\n" +
+    "כל הקורסים, המבחנים, מעקב השיעורים והמטלות של הסמסטר הנוכחי יישמרו קודם אוטומטית בארכיון, וניתן יהיה לשחזר אותם בכל עת.\n" +
+    "רשימות ומשימות ב-Google Tasks לא יימחקו.";
+  if (!window.confirm(confirmMsg)) return;
+
+  if (hasPendingSaves()) {
+    const ok = await waitForQueueIdle(15000);
+    if (!ok) {
+      showToast("פעולת שמירה קודמת טרם הסתיימה — נסו שוב בעוד רגע", "warning", 4000);
+      return;
+    }
+  }
+
+  ed.busy = true;
+  renderSemesterModal();
+  try {
+    await callApi({
+      action: "archiveAndStartNewSemester",
+      clearManualTasks: ed.clearManualOnNew !== false,
+      newSemesterName: String(ed.newSemName || "").trim() || "סמסטר חדש",
+      newSemesterStart: String(ed.newSemStart || "").trim(),
+      newSemesterEnd: String(ed.newSemEnd || "").trim(),
+      newTotalWeeks: Number(ed.newSemWeeks) || 13,
+    });
+    showToast("הסמסטר הקודם נשמר בארכיון! כעת אפשר לייבא את הסמסטר החדש", "info", 4500);
+    await fetchData(false);
+    ed.newSemName = "";
+    ed.newSemStart = "";
+    ed.newSemEnd = "";
+    ed.newSemWeeks = 13;
+    ed.tab = "general";
+    loadSemesterEditorFromState();
+  } catch (err) {
+    console.error(err);
+    showToast("שגיאה במעבר לסמסטר חדש: " + (err.message || "נסו שוב"), "error", 4500);
+  } finally {
+    ed.busy = false;
+    renderSemesterModal();
+  }
+}
+
+async function handleRestoreArchive(archiveId, archiveName) {
+  const ed = state.semesterEditor;
+  if (ed.busy || state.disconnectPending || !archiveId) return;
+
+  const confirmMsg =
+    `לשחזר את "${archiveName}"?\n\n` +
+    "הסמסטר הנוכחי יישמר קודם אוטומטית בארכיון כדי ששום מידע לא ילך לאיבוד.";
+  if (!window.confirm(confirmMsg)) return;
+
+  if (hasPendingSaves()) {
+    const ok = await waitForQueueIdle(15000);
+    if (!ok) {
+      showToast("פעולת שמירה קודמת טרם הסתיימה — נסו שוב בעוד רגע", "warning", 4000);
+      return;
+    }
+  }
+
+  ed.busy = true;
+  renderSemesterModal();
+  try {
+    await callApi({ action: "restoreSemesterArchive", archiveId });
+    closeModal("semesterModal", true);
+    showToast(`הסמסטר "${archiveName}" שוחזר בהצלחה`);
+    await fetchData(false);
+  } catch (err) {
+    console.error(err);
+    showToast("שגיאה בשחזור הארכיון: " + (err.message || "נסו שוב"), "error", 4500);
+  } finally {
+    ed.busy = false;
+    if (document.getElementById("semesterModal").classList.contains("open")) {
+      renderSemesterModal();
+    }
+  }
+}
+
+function renderSemesterModal() {
+  const container = document.getElementById("semesterModalBody");
+  if (!container) return;
+  const ed = state.semesterEditor;
+  const s = ed.settings || {};
+  const disabledAttr = ed.busy ? "disabled" : "";
+  const calOptions = (state.data?.calendarNames || [])
+    .map(name => `<option value="${escapeHtml(name)}"></option>`)
+    .join("");
+
+  const tabsHtml = `
+    <div class="modal-tabs">
+      <div class="segmented">
+        <button type="button" class="${ed.tab === "general" ? "active" : ""}" data-action="set-sem-tab" data-semtab="general" ${disabledAttr}>📅 כללי וייבוא</button>
+        <button type="button" class="${ed.tab === "courses" ? "active" : ""}" data-action="set-sem-tab" data-semtab="courses" ${disabledAttr}>📚 קורסים ומבחנים (${ed.courses.length})</button>
+        <button type="button" class="${ed.tab === "archive" ? "active" : ""}" data-action="set-sem-tab" data-semtab="archive" ${disabledAttr}>🗂️ סמסטר חדש וארכיון</button>
+      </div>
+    </div>
+  `;
+
+  let bodyHtml = "";
+
+  if (ed.tab === "general") {
+    bodyHtml = `
+      <datalist id="calendarNamesList">${calOptions}</datalist>
+      <div class="field-row">
+        <div class="field">
+          <label for="semNameInput">שם הסמסטר</label>
+          <input type="text" id="semNameInput" maxlength="80" data-sem-field="semesterName" value="${escapeHtml(s.semesterName)}" placeholder="למשל: אביב 2027" ${disabledAttr} />
+        </div>
+        <div class="field">
+          <label for="semWeeksInput">מספר שבועות</label>
+          <input type="number" id="semWeeksInput" min="1" max="30" data-sem-field="totalWeeks" value="${escapeHtml(s.totalWeeks)}" ${disabledAttr} />
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="semStartInput">תאריך התחלה</label>
+          <input type="date" id="semStartInput" data-sem-field="semesterStart" value="${escapeHtml(s.semesterStart)}" ${disabledAttr} />
+        </div>
+        <div class="field">
+          <label for="semEndInput">תאריך סיום</label>
+          <input type="date" id="semEndInput" data-sem-field="semesterEnd" value="${escapeHtml(s.semesterEnd)}" ${disabledAttr} />
+        </div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="semScheduleCalInput">יומן מערכת שעות</label>
+          <input type="text" id="semScheduleCalInput" list="calendarNamesList" maxlength="120" data-sem-field="scheduleCalendarName" value="${escapeHtml(s.scheduleCalendarName)}" placeholder="מערכת שעות" ${disabledAttr} />
+        </div>
+        <div class="field">
+          <label for="semMoodleCalInput">יומן מטלות Moodle</label>
+          <input type="text" id="semMoodleCalInput" list="calendarNamesList" maxlength="120" data-sem-field="moodleCalendarName" value="${escapeHtml(s.moodleCalendarName)}" placeholder="Moodle Assignments" ${disabledAttr} />
+        </div>
+      </div>
+
+      <div class="import-box">
+        <strong style="font-size:14px; color:var(--primary);">✨ משיכה אוטומטית מצ'יזפורק (תצוגה מקדימה לפני שמירה)</strong>
+        <div class="helper-text" style="margin-top:4px; color:#334155;">
+          אפשר למשוך את הקורסים ומועדי המבחנים ישירות מיומן מערכת השעות (לפי תאריכי הסמסטר שלמעלה) או מקובץ ה-<code>.ics</code> שהורדתם מצ'יזפורק (ממלא גם את תאריכי הסמסטר אוטומטית). דבר לא יישמר ולא ייפתחו רשימות ב-Google Tasks לפני אישור.
+        </div>
+        <div class="import-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="preview-cal-import" ${disabledAttr}>${ed.busy ? "סורק יומן..." : "📅 משיכה מיומן מערכת השעות"}</button>
+          <button type="button" class="btn btn-soft btn-sm" data-action="trigger-ics-upload" ${disabledAttr}>📄 טעינת קובץ .ics מצ'יזפורק</button>
+        </div>
+      </div>
+    `;
+  } else if (ed.tab === "courses") {
+    const previewHtml = ed.previewNotice ? `
+      <div class="preview-banner">
+        <div><strong>⚠️ ${escapeHtml(ed.previewNotice)}</strong></div>
+        <div style="margin-top:8px;">
+          <button type="button" class="btn btn-soft btn-sm" data-action="discard-sem-preview" ${disabledAttr}>ביטול תצוגה מקדימה וחזרה לקיים</button>
+        </div>
+      </div>
+    ` : "";
+
+    const coursesCards = ed.courses.length ? ed.courses.map((c, idx) => `
+      <div class="course-edit-card ${c.active === false ? "inactive" : ""}">
+        <div class="course-edit-grid">
+          <div class="course-edit-top">
+            <input type="color" class="color-input" title="צבע הקורס" data-course-idx="${idx}" data-course-field="color" value="${sanitizeColor(c.color)}" ${disabledAttr} />
+            <div class="field field-compact" style="flex:2; min-width:150px;">
+              <label>שם מלא (כמו ביומן/מודל)</label>
+              <input type="text" maxlength="120" data-course-idx="${idx}" data-course-field="name" value="${escapeHtml(c.name)}" placeholder="למשל: תורת המעגלים החשמליים" ${disabledAttr} />
+            </div>
+            <div class="field field-compact" style="flex:1; min-width:105px;">
+              <label>שם קצר</label>
+              <input type="text" maxlength="40" data-course-idx="${idx}" data-course-field="shortName" value="${escapeHtml(c.shortName)}" placeholder="מעגלים" ${disabledAttr} />
+            </div>
+            <label class="toggle-inline" title="קורס פעיל">
+              <input type="checkbox" data-course-idx="${idx}" data-course-field="active" ${c.active !== false ? "checked" : ""} ${disabledAttr} />
+              פעיל
+            </label>
+            <button type="button" class="task-action-btn" title="הסרת קורס מהרשימה" data-action="remove-sem-course" data-idx="${idx}" ${disabledAttr}>🗑️</button>
+          </div>
+
+          <div class="mini-fields-4">
+            <div class="field field-compact">
+              <label>קוד קורס (למודל)</label>
+              <input type="text" dir="ltr" maxlength="20" data-course-idx="${idx}" data-course-field="code" value="${escapeHtml(c.code)}" placeholder="אופציונלי" ${disabledAttr} />
+            </div>
+            <div class="field field-compact">
+              <label>הרצאות</label>
+              <input type="number" min="0" max="50" data-course-idx="${idx}" data-course-field="lecturesCount" value="${Number(c.lecturesCount) || 0}" ${disabledAttr} />
+            </div>
+            <div class="field field-compact">
+              <label>תרגולים</label>
+              <input type="number" min="0" max="50" data-course-idx="${idx}" data-course-field="tutorialsCount" value="${Number(c.tutorialsCount) || 0}" ${disabledAttr} />
+            </div>
+            <div class="field field-compact">
+              <label>סדנאות</label>
+              <input type="number" min="0" max="50" data-course-idx="${idx}" data-course-field="workshopsCount" value="${Number(c.workshopsCount) || 0}" ${disabledAttr} />
+            </div>
+          </div>
+
+          <div class="mini-fields-3">
+            <div class="field field-compact">
+              <label>מועד א'</label>
+              <input type="date" data-course-idx="${idx}" data-course-field="moedA" value="${escapeHtml(c.moedA)}" ${disabledAttr} />
+            </div>
+            <div class="field field-compact">
+              <label>מועד ב'</label>
+              <input type="date" data-course-idx="${idx}" data-course-field="moedB" value="${escapeHtml(c.moedB)}" ${disabledAttr} />
+            </div>
+            <div class="field field-compact">
+              <label>חדר / הערה</label>
+              <input type="text" maxlength="80" data-course-idx="${idx}" data-course-field="room" value="${escapeHtml(c.room)}" placeholder="אופציונלי" ${disabledAttr} />
+            </div>
+          </div>
+        </div>
+      </div>
+    `).join("") : `<div class="empty-state" style="padding:18px;">אין קורסים ברשימה. אפשר להוסיף ידנית או למשוך מצ'יזפורק בלשונית "כללי וייבוא".</div>`;
+
+    bodyHtml = `
+      ${previewHtml}
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px; flex-wrap:wrap;">
+        <span class="helper-text" style="margin:0;">ניתן לכבות קורס (הסרת V מ"פעיל") או להסיר אותו, ולעדכן צבעים ומועדי מבחנים.</span>
+        <button type="button" class="btn btn-soft btn-sm" data-action="add-sem-course" ${disabledAttr}>+ הוספת קורס</button>
+      </div>
+      ${coursesCards}
+    `;
+  } else {
+    const archives = state.data?.archives || [];
+    const archivesHtml = archives.length ? archives.map(a => `
+      <div class="archive-item">
+        <div>
+          <div style="font-weight:800; font-size:14px;">${escapeHtml(a.semesterName)}</div>
+          <div class="helper-text" style="margin-top:2px;">
+            ${a.archivedAt ? escapeHtml(new Date(a.archivedAt).toLocaleDateString("he-IL")) : ""}
+            ${a.summary ? ` • ${escapeHtml(a.summary)}` : ""}
+          </div>
+        </div>
+        <button type="button" class="btn btn-soft btn-sm" data-action="restore-archive" data-archive-id="${escapeHtml(a.archiveId)}" data-archive-name="${escapeHtml(a.semesterName)}" ${disabledAttr}>↩️ שחזור</button>
+      </div>
+    `).join("") : `<div class="helper-text">אין עדיין סמסטרים שמורים בארכיון.</div>`;
+
+    bodyHtml = `
+      <div class="course-edit-card" style="background:var(--surface);">
+        <strong style="font-size:15px;">🔄 התחלת סמסטר חדש (בטוחה)</strong>
+        <p class="helper-text" style="margin:6px 0 12px;">
+          שומר אוטומטית עותק מלא של הסמסטר הנוכחי בארכיון (קורסים, מבחנים, שיעורים ומטלות) ופותח סמסטר חדש ונקי. רשימות ומשימות ב-Google Tasks נשמרות ללא מחיקה.
+        </p>
+        <div class="field-row">
+          <div class="field field-compact">
+            <label>שם הסמסטר החדש</label>
+            <input type="text" maxlength="80" data-newsem-field="newSemName" value="${escapeHtml(ed.newSemName)}" placeholder="למשל: אביב 2027" ${disabledAttr} />
+          </div>
+          <div class="field field-compact">
+            <label>מספר שבועות</label>
+            <input type="number" min="1" max="30" data-newsem-field="newSemWeeks" value="${escapeHtml(ed.newSemWeeks)}" ${disabledAttr} />
+          </div>
+        </div>
+        <div class="field-row" style="margin-top:8px;">
+          <div class="field field-compact">
+            <label>תאריך התחלה (אופציונלי)</label>
+            <input type="date" data-newsem-field="newSemStart" value="${escapeHtml(ed.newSemStart)}" ${disabledAttr} />
+          </div>
+          <div class="field field-compact">
+            <label>תאריך סיום (אופציונלי)</label>
+            <input type="date" data-newsem-field="newSemEnd" value="${escapeHtml(ed.newSemEnd)}" ${disabledAttr} />
+          </div>
+        </div>
+        <label class="toggle-inline" style="margin-top:10px; color:var(--text);">
+          <input type="checkbox" data-newsem-field="clearManualOnNew" ${ed.clearManualOnNew !== false ? "checked" : ""} ${disabledAttr} />
+          ניקוי מטלות ידניות מהסמסטר הקודם (יישמרו בארכיון; סימוני Moodle אחרונים נשמרים למניעת כפילויות)
+        </label>
+        <div style="margin-top:12px;">
+          <button type="button" class="btn btn-primary btn-sm" data-action="start-new-semester" ${disabledAttr}>${ed.busy ? "מארכב ומאפס..." : "🗂️ ארכוב הנוכחי והתחלת סמסטר חדש"}</button>
+        </div>
+      </div>
+
+      <div class="course-edit-card" style="background:var(--surface); margin-top:12px;">
+        <strong style="font-size:15px;">📦 ארכיון סמסטרים קודמים (${archives.length})</strong>
+        <p class="helper-text" style="margin:4px 0 10px;">
+          לפני כל שחזור, המצב הנוכחי נשמר אוטומטית בארכיון כדי למנוע אובדן נתונים.
+        </p>
+        ${archivesHtml}
+      </div>
+    `;
+  }
+
+  const footerHtml = ed.tab !== "archive" ? `
+    <div class="modal-footer">
+      <span class="helper-text" style="margin:0;">${ed.previewNotice ? "יש תצוגה מקדימה שטרם נשמרה" : "שינויים יישמרו ב-Google Sheets בלחיצה על שמירה"}</span>
+      <div style="display:flex; gap:8px;">
+        <button type="button" class="btn btn-soft btn-sm" data-action="close-modal" data-modal="semesterModal" ${disabledAttr}>סגירה</button>
+        <button type="button" class="btn btn-primary btn-sm" data-action="save-semester-config" ${disabledAttr}>${ed.busy ? "שומר..." : "💾 שמירת הגדרות סמסטר"}</button>
+      </div>
+    </div>
+  ` : `
+    <div class="modal-footer">
+      <span class="helper-text" style="margin:0;">כל מעבר ושחזור נשמרים בארכיון הגיליון</span>
+      <button type="button" class="btn btn-soft btn-sm" data-action="close-modal" data-modal="semesterModal" ${disabledAttr}>סגירה</button>
+    </div>
+  `;
+
+  container.innerHTML = tabsHtml + bodyHtml + footerHtml;
 }
 
 let toastTimer;
