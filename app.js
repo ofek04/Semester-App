@@ -1,5 +1,11 @@
 "use strict";
 
+const CLIENT_VERSION = "9.2";
+const LATEST_SERVER_VERSION = "9.2";
+const MIN_REQUIRED_SERVER_VERSION = "8.2";
+const SERVER_UPDATE_NOTES = "תפריט הקמה אוטומטי בגיליון, בדיקת תקינות, מתג ניקוי מטלות יתומות והגנה מיומן Moodle ריק.";
+const SERVER_UPDATE_GUIDE_URL = ""; // אופציונלי: קישור https למדריך העדכון
+
 const STORAGE_CFG = "semester_control_cfg_v1";
 const STORAGE_CACHE = "semester_control_cache_v1";
 const APPS_SCRIPT_URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/;
@@ -25,6 +31,7 @@ let state = {
   queueIdleResolvers: [],
   needsResync: false,
   loading: false,
+  shownRequiredUpdateToast: false,
   lastFetchTs: 0,
   taskFilterCourse: "all",
   taskFilterStatus: "open", // open | done | ignored | all
@@ -65,6 +72,102 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+
+function compareVersionNums(a, b) {
+  const pa = String(a || "").replace(/^v/i, "").split(".").map(n => parseInt(n, 10) || 0);
+  const pb = String(b || "").replace(/^v/i, "").split(".").map(n => parseInt(n, 10) || 0);
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va < vb) return -1;
+    if (va > vb) return 1;
+  }
+  return 0;
+}
+
+function getServerVersionStatus(data) {
+  if (!data) return null;
+  const raw = typeof data.serverVersion === "string" ? data.serverVersion.trim() : "";
+  const orphanMode = data.orphanCleanupMode === "active" ? "active" : "dry_run";
+  if (!raw) {
+    return {
+      installed: "9.1 או קודמת",
+      latest: LATEST_SERVER_VERSION,
+      state: "optional",
+      orphanMode: orphanMode,
+      notes: SERVER_UPDATE_NOTES,
+    };
+  }
+  if (compareVersionNums(raw, MIN_REQUIRED_SERVER_VERSION) < 0) {
+    return {
+      installed: raw,
+      latest: LATEST_SERVER_VERSION,
+      state: "required",
+      orphanMode: orphanMode,
+      notes: SERVER_UPDATE_NOTES,
+    };
+  }
+  if (compareVersionNums(raw, LATEST_SERVER_VERSION) < 0) {
+    return {
+      installed: raw,
+      latest: LATEST_SERVER_VERSION,
+      state: "optional",
+      orphanMode: orphanMode,
+      notes: SERVER_UPDATE_NOTES,
+    };
+  }
+  return {
+    installed: raw,
+    latest: LATEST_SERVER_VERSION,
+    state: "up_to_date",
+    orphanMode: orphanMode,
+    notes: "",
+  };
+}
+
+function renderServerVersionBox() {
+  const box = document.getElementById("serverVersionBox");
+  if (!box) return;
+  const st = getServerVersionStatus(state.data);
+  if (!st) {
+    box.innerHTML = `<div class="helper-text">גרסת ממשק: v${escapeHtml(CLIENT_VERSION)}</div>`;
+    return;
+  }
+  const hasGuideLink = typeof SERVER_UPDATE_GUIDE_URL === "string" && /^https:\/\//.test(SERVER_UPDATE_GUIDE_URL.trim());
+  const guideHtml = hasGuideLink
+    ? `<div style="margin-top:6px;"><a href="${escapeHtml(SERVER_UPDATE_GUIDE_URL.trim())}" target="_blank" rel="noopener noreferrer" style="color:var(--primary); font-weight:700;">📖 להוראות העדכון</a></div>`
+    : `<div class="helper-text" style="margin-top:5px;">לעדכון: מדביקים את Code.gs החדש ב-Apps Script ◄ פריסה ◄ ניהול פריסות ◄ ✏️ ◄ גרסה חדשה.</div>`;
+
+  if (st.state === "up_to_date") {
+    const modeLabel = st.orphanMode === "active" ? "פעיל" : "מצב בדיקה (Dry-Run)";
+    box.innerHTML = `
+      <div style="background:var(--success-soft); border:1px solid #a7f3d0; border-radius:12px; padding:9px 11px; font-size:12.5px; color:#065f46;">
+        <div><strong>✅ השרת מעודכן (v${escapeHtml(st.installed)})</strong> • ממשק v${escapeHtml(CLIENT_VERSION)}</div>
+        <div style="margin-top:3px; opacity:0.9;">ניקוי מטלות יתומות: ${escapeHtml(modeLabel)} (נשלט מתפריט הגיליון)</div>
+      </div>
+    `;
+  } else if (st.state === "required") {
+    box.innerHTML = `
+      <div style="background:var(--danger-soft); border:1px solid #fecaca; border-radius:12px; padding:10px 12px; font-size:12.5px; color:#991b1b;">
+        <div><strong>⚠️ נדרש עדכון שרת לגרסה v${escapeHtml(st.latest)} (עדכון הכרחי)</strong></div>
+        <div style="margin-top:3px;">גרסה מותקנת: v${escapeHtml(st.installed)}</div>
+        ${st.notes ? `<div style="margin-top:4px;">${escapeHtml(st.notes)}</div>` : ""}
+        ${guideHtml}
+      </div>
+    `;
+  } else {
+    box.innerHTML = `
+      <div style="background:var(--warning-soft); border:1px solid #fde68a; border-radius:12px; padding:10px 12px; font-size:12.5px; color:#92400e;">
+        <div><strong>🔄 זמינה גרסת שרת v${escapeHtml(st.latest)} (עדכון אופציונלי)</strong></div>
+        <div style="margin-top:3px;">גרסה מותקנת: ${escapeHtml(st.installed)} • האפליקציה ממשיכה לעבוד כרגיל</div>
+        ${st.notes ? `<div style="margin-top:4px;">מה חדש: ${escapeHtml(st.notes)}</div>` : ""}
+        ${guideHtml}
+      </div>
+    `;
+  }
 }
 
 function deepClone(obj) {
@@ -304,6 +407,7 @@ function resetSessionState() {
   flushQueueIdleWaiters(false);
   state.needsResync = false;
   state.loading = false;
+  state.shownRequiredUpdateToast = false;
   state.lastFetchTs = 0;
   state.semesterEditor = {
     tab: "general",
@@ -454,8 +558,12 @@ async function fetchData(manual = false, apiAction = "getData") {
     state.lastFetchTs = Date.now();
     saveCache(json);
     render();
+    const verStatus = getServerVersionStatus(json);
     if ((json.tasksSync && json.tasksSync.ok === false) || (json.myDaySync && json.myDaySync.ok === false)) {
       showToast("הנתונים נטענו, אך סנכרון Google Tasks או היום שלי נכשל חלקית — נסו שוב בעוד רגע", "warning", 4500);
+    } else if (verStatus && verStatus.state === "required" && !state.shownRequiredUpdateToast) {
+      state.shownRequiredUpdateToast = true;
+      showToast("נדרש עדכון שרת לגרסה v" + verStatus.latest + " — פרטים בהגדרות (⚙️)", "warning", 5000);
     } else if (manual) {
       showToast(apiAction === "syncGoogleTasks" ? "סונכרן בהצלחה מול Google Tasks" : "הנתונים עודכנו בהצלחה");
     }
@@ -1425,6 +1533,7 @@ function openSettings() {
   document.getElementById("lastSyncText").textContent = state.data?.fetchedAt
     ? "סנכרון אחרון: " + new Date(state.data.fetchedAt).toLocaleString("he-IL")
     : "טרם בוצע סנכרון";
+  renderServerVersionBox();
   document.getElementById("settingsModal").classList.add("open");
 }
 
@@ -1573,7 +1682,7 @@ function handleManualTaskSubmit(e) {
 }
 
 // ==========================
-// Semester Settings, CheeseFork Import & Safe Archiving (v9.1)
+// Semester Settings, CheeseFork Import & Safe Archiving (v9.2)
 // ==========================
 function normalizeCourseNameClient(s) {
   return String(s || "")
