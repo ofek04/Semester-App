@@ -101,7 +101,7 @@ function bindEvents() {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  document.getElementById("refreshBtn").addEventListener("click", () => fetchData(true));
+  document.getElementById("refreshBtn").addEventListener("click", () => fetchData(true, "syncGoogleTasks"));
   document.getElementById("settingsBtn").addEventListener("click", openSettings);
   document.getElementById("settingsForm").addEventListener("submit", handleSettingsSubmit);
   document.getElementById("addTaskForm").addEventListener("submit", handleManualTaskSubmit);
@@ -962,7 +962,7 @@ function renderTaskRow(t) {
 }
 
 function renderTasksTab() {
-  if (state.taskFilterCourse !== "all" && !(state.data.courses || []).some(c => c.id === state.taskFilterCourse)) {
+  if (state.taskFilterCourse !== "all" && state.taskFilterCourse !== "general" && !(state.data.courses || []).some(c => c.id === state.taskFilterCourse)) {
     state.taskFilterCourse = "all";
   }
   const allTasks = getAllTasks();
@@ -983,7 +983,8 @@ function renderTasksTab() {
         <span class="course-dot" style="background:${sanitizeColor(c.color)};"></span>
         ${escapeHtml(c.shortName || c.name)}
       </button>
-    `)
+    `),
+    `<button type="button" class="chip ${state.taskFilterCourse === "general" ? "active" : ""}" data-action="set-task-course" data-course="general"><span class="course-dot" style="background:#64748b;"></span>כללי</button>`
   ].join("");
 
   const calendarTasks = allTasks.filter(t => !t.hidden && Boolean(t.dueDate) && (state.taskFilterCourse === "all" || t.courseId === state.taskFilterCourse));
@@ -1572,7 +1573,7 @@ function handleManualTaskSubmit(e) {
 }
 
 // ==========================
-// Semester Settings, CheeseFork Import & Safe Archiving (v8.2)
+// Semester Settings, CheeseFork Import & Safe Archiving (v9.1)
 // ==========================
 function normalizeCourseNameClient(s) {
   return String(s || "")
